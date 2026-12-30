@@ -125,7 +125,12 @@ function resolvePerProviderModel(
 ): WebSearchModelResolution | undefined {
     const searchModels = config.status === "configured" || config.status === "per_provider" ? config.searchModels : undefined;
     const provider = ctx.model?.provider;
-    const entry = provider ? searchModels?.[provider] : undefined;
+    // An entry for a provider also covers its accounts (anthropic → anthropic-work), as added by
+    // account extensions that copy a provider under "<provider>-<name>". The exact ID wins.
+    const key = provider && searchModels
+        ? (searchModels[provider] ? provider : Object.keys(searchModels).filter((k) => provider.startsWith(`${k}-`)).sort((a, b) => b.length - a.length)[0])
+        : undefined;
+    const entry = key ? searchModels?.[key] : undefined;
     if (!provider || !entry) return undefined;
     const model = ctx.modelRegistry.find(provider, entry.modelId);
     if (!model) {

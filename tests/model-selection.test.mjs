@@ -363,3 +363,14 @@ test('searchModels rejects malformed entries', async () => {
     assert.match(result.error, /searchModels\.anthropic/);
   });
 });
+
+test('searchModels entry for a provider covers its "<provider>-<name>" accounts', async () => {
+  const work = { id: 'claude-opus-test', provider: 'anthropic-work', api: 'anthropic-messages', baseUrl: 'https://example.test/anthropic', headers: {} };
+  const workSonnet = { ...work, id: 'claude-sonnet-test' };
+  await withWebSearchConfig({ searchModels: { anthropic: 'claude-sonnet-test' } }, async () => {
+    const r = await resolveWebSearchModel(mockCtx('k', work, undefined, undefined, { models: [work, workSonnet] }));
+    assert.equal(r.status, 'ok');
+    assert.equal(r.model.provider, 'anthropic-work');
+    assert.equal(r.model.id, 'claude-sonnet-test');
+  });
+});
