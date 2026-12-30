@@ -18,10 +18,39 @@ function isWebSearchThinkingLevel(value: unknown): value is ModelThinkingLevel {
 
 const SUPPORTED_PROVIDERS = ["deepseek", "google-generative-ai", "antigravity", "xai", "openai-responses", "azure-openai-responses", "openai-codex-responses", "anthropic-messages", "ollama"];
 
+/** Per-provider search model: the lighter model to use when the conversation is on that provider. */
+type SearchModelEntry = { modelId: string; thinkingLevel?: ModelThinkingLevel };
+type SearchModels = Record<string, SearchModelEntry>;
+
 type WebSearchModelConfig =
     | { status: "missing"; path: string; }
-    | { status: "configured"; path: string; provider: string; modelId: string; preferCurrentModel: boolean; thinkingLevel?: ModelThinkingLevel; }
+    | { status: "configured"; path: string; provider: string; modelId: string; preferCurrentModel: boolean; thinkingLevel?: ModelThinkingLevel; searchModels?: SearchModels; }
+    | { status: "per_provider"; path: string; searchModels: SearchModels; }
     | { status: "invalid"; path: string; error: string; };
+
+function parseSearchModels(value: unknown): { ok: true; searchModels?: SearchModels } | { ok: false; error: string } {
+    if (value === undefined) return { ok: true };
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        return { ok: false, error: 'Invalid searchModels: expected an object like {"anthropic": "claude-sonnet-5-6"}' };
+    }
+    const searchModels: SearchModels = {};
+    for (const [provider, entry] of Object.entries(value)) {
+        if (typeof entry === "string" && entry.trim() !== "") {
+            searchModels[provider] = { modelId: entry.trim() };
+            continue;
+        }
+        const modelId = (entry as any)?.model ?? (entry as any)?.modelId;
+        const thinking = (entry as any)?.thinking;
+        if (typeof modelId !== "string" || modelId.trim() === "") {
+            return { ok: false, error: `Invalid searchModels.${provider}: use a model id string or {"model": "...", "thinking": "low"}` };
+        }
+        if (thinking !== undefined && !isWebSearchThinkingLevel(thinking)) {
+            return { ok: false, error: `Invalid searchModels.${provider}.thinking: ${JSON.stringify(thinking)}. Use one of: ${Object.keys(THINKING_LEVELS).join(", ")}` };
+        }
+        searchModels[provider] = { modelId: modelId.trim(), thinkingLevel: thinking };
+    }
+    return { ok: true, searchModels };
+}
 
 function isSupportedSearchModel(model: Model<Api> | undefined): model is Model<Api> {
     if (!model) return false;
@@ -57,8 +86,15 @@ function readWebSearchModelConfig(): WebSearchModelConfig {
         return { status: "invalid", path, error: "Expected a JSON object with provider and model fields" };
     }
 
+    const searchModels = parseSearchModels(parsed.searchModels);
+    if (!searchModels.ok) return { status: "invalid", path, error: searchModels.error };
+
     const provider = parsed.provider;
     const modelId = parsed.model ?? parsed.modelId;
+    // searchModels alone is a complete config: no pinned provider/model needed.
+    if (provider === undefined && modelId === undefined && searchModels.searchModels) {
+        return { status: "per_provider", path, searchModels: searchModels.searchModels };
+    }
     if (typeof provider !== "string" || provider.trim() === "") {
         return { status: "invalid", path, error: "Missing required string field: provider" };
     }
@@ -76,7 +112,39 @@ function readWebSearchModelConfig(): WebSearchModelConfig {
         return { status: "invalid", path, error: `Invalid preferCurrentModel: ${JSON.stringify(preferCurrentModel)}. Use true or false (default false).` };
     }
 
-    return { status: "configured", path, provider: provider.trim(), modelId: modelId.trim(), preferCurrentModel: preferCurrentModel === true, thinkingLevel };
+    return { status: "configured", path, provider: provider.trim(), modelId: modelId.trim(), preferCurrentModel: preferCurrentModel === true, thinkingLevel, searchModels: searchModels.searchModels };
+}
+
+/**
+ * The lighter search model configured for the conversation model's provider, if any.
+ * Returns undefined when searchModels has no entry for that provider.
+ */
+function resolvePerProviderModel(
+    ctx: ExtensionContext,
+    config: WebSearchModelConfig,
+): WebSearchModelResolution | undefined {
+    const searchModels = config.status === "configured" || config.status === "per_provider" ? config.searchModels : undefined;
+    const provider = ctx.model?.provider;
+    const entry = provider ? searchModels?.[provider] : undefined;
+    if (!provider || !entry) return undefined;
+    const model = ctx.modelRegistry.find(provider, entry.modelId);
+    if (!model) {
+        return { status: "configured_model_not_found", path: config.path, provider, modelId: entry.modelId };
+    }
+    if (!isSupportedSearchModel(model)) {
+        return { status: "configured_model_unsupported", path: config.path, model };
+    }
+    return { status: "ok", model, thinkingLevel: entry.thinkingLevel };
+}
+
+/**
+ * Model for url_context: the per-provider search model when configured, else the
+ * conversation model. The pinned provider/model only applies to web_search.
+ */
+export async function getUrlContextModel(ctx: ExtensionContext): Promise<Model<Api> | undefined> {
+    const resolved = resolvePerProviderModel(ctx, readWebSearchModelConfig());
+    if (resolved?.status === "ok") return resolved.model;
+    return getModel(ctx);
 }
 
 export async function getModel(ctx: ExtensionContext): Promise<Model<Api> | undefined> {
@@ -88,6 +156,9 @@ export async function getModel(ctx: ExtensionContext): Promise<Model<Api> | unde
 export async function getWebSearchModel(ctx: ExtensionContext): Promise<Model<Api> | undefined> {
     const config = readWebSearchModelConfig();
     if (config.status === "invalid") return undefined;
+
+    const perProvider = resolvePerProviderModel(ctx, config);
+    if (perProvider) return perProvider.status === "ok" ? perProvider.model : undefined;
 
     if (config.status === "configured") {
         // preferCurrentModel keeps a conversation model that has native search on
@@ -117,6 +188,10 @@ export async function resolveWebSearchModel(ctx: ExtensionContext): Promise<WebS
     if (config.status === "invalid") {
         return { status: "invalid_config", path: config.path, error: config.error };
     }
+
+    // A lighter model for the current provider wins over everything else.
+    const perProvider = resolvePerProviderModel(ctx, config);
+    if (perProvider) return perProvider;
 
     if (config.status === "configured") {
         if (config.preferCurrentModel) {

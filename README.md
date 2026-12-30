@@ -1,5 +1,10 @@
 # pi-web-search
 
+> Fork of [ttttmr/pi-web-search](https://github.com/ttttmr/pi-web-search) that adds:
+>
+> - **Page reading on Anthropic.** `url_context` works with Claude models through Anthropic's server-side web fetch tool, and `web_search` with `urls` actually reads those pages on Claude instead of only searching.
+> - **A lighter search model per provider.** `searchModels` in `web-search.json` runs searches on a cheaper model of whichever provider you're on, so switching providers keeps native search.
+
 Provider-native web search for [pi](https://pi.dev) with Gemini + URL Context, xAI Grok, OpenAI Responses variants, Anthropic, DeepSeek, Ollama Cloud, and OpenCode Zen/Go.
 
 ## Tools
@@ -33,7 +38,7 @@ Supports passing up to 20 additional URLs to analyze alongside the query. Succes
 
 ### `url_context`
 
-Gemini, Ollama Cloud, and DeepSeek. Analyze up to 20 public URLs — web pages, documents, images, and YouTube videos. Gemini uses native URL Context retrieval with verified metadata; Ollama uses its `web_fetch` endpoint and DeepSeek its `fetch` endpoint (web pages and documents only).
+Gemini, Anthropic, Ollama Cloud, and DeepSeek. Analyze up to 20 public URLs — web pages, documents, images, and YouTube videos. Gemini uses native URL Context retrieval with verified metadata; Anthropic uses its server-side `web_fetch` tool (web pages and PDFs, including on Claude subscription logins); Ollama uses its `web_fetch` endpoint and DeepSeek its `fetch` endpoint (web pages and documents only).
 
 When using `google-generative-ai`, YouTube URLs are passed as `file_data` for native video understanding.
 
@@ -89,6 +94,24 @@ Valid values are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`. 
 An explicit `"thinking": "off"` keeps its existing behavior: the request omits `reasoning` and leaves the choice to the provider. It does not force `"none"`, which some models reject. Non-reasoning models also omit `reasoning`. Google, Anthropic, xAI, and Ollama direct-request behavior is unchanged.
 
 `url_context` is automatically removed from active tools when using a model that supports neither Gemini URL Context nor the Ollama/DeepSeek fetch endpoints.
+
+### A lighter search model per provider
+
+Searches don't need your biggest model. `searchModels` maps a provider to the model `web_search` and `url_context` should use while the conversation is on that provider:
+
+```json
+{
+  "searchModels": {
+    "anthropic": "claude-sonnet-5-6",
+    "openai-codex": { "model": "gpt-5.6-mini", "thinking": "low" }
+  }
+}
+```
+
+- Keys are pi provider ids (the part before `/` in `provider/model`). Values are a model id, or `{ "model": "...", "thinking": "..." }`.
+- It takes priority over `provider`/`model`, which still apply to providers without an entry, so both can be combined.
+- Providers with no entry use the conversation model, as before.
+- A listed model that isn't registered in pi is reported as an error rather than silently replaced.
 
 ### Virtual models
 

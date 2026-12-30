@@ -317,3 +317,49 @@ test('resolveWebSearchModel with preferCurrentModel uses the configured model fo
     assert.equal(resolved.thinkingLevel, 'low');
   });
 });
+
+const opus = { id: 'claude-opus-test', provider: 'anthropic', api: 'anthropic-messages', baseUrl: 'https://example.test/anthropic', headers: {} };
+const sonnet = { id: 'claude-sonnet-test', provider: 'anthropic', api: 'anthropic-messages', baseUrl: 'https://example.test/anthropic', headers: {} };
+const codex = { id: 'gpt-big', provider: 'openai-codex', api: 'openai-codex-responses', baseUrl: 'https://example.test/codex', headers: {} };
+const codexMini = { id: 'gpt-mini', provider: 'openai-codex', api: 'openai-codex-responses', baseUrl: 'https://example.test/codex', headers: {} };
+const all = [opus, sonnet, codex, codexMini];
+
+test('searchModels picks the lighter model for the conversation provider', async () => {
+  const { getUrlContextModel } = await import('../src/utils.ts');
+  await withWebSearchConfig({ searchModels: { anthropic: 'claude-sonnet-test', 'openai-codex': { model: 'gpt-mini', thinking: 'low' } } }, async () => {
+    const onClaude = await resolveWebSearchModel(mockCtx('k', opus, undefined, undefined, { models: all }));
+    assert.equal(onClaude.status, 'ok');
+    assert.equal(onClaude.model.id, 'claude-sonnet-test');
+
+    const onCodex = await resolveWebSearchModel(mockCtx('k', codex, undefined, undefined, { models: all }));
+    assert.equal(onCodex.model.id, 'gpt-mini');
+    assert.equal(onCodex.thinkingLevel, 'low');
+
+    // url_context follows the same per-provider choice.
+    assert.equal((await getUrlContextModel(mockCtx('k', opus, undefined, undefined, { models: all }))).id, 'claude-sonnet-test');
+  });
+});
+
+test('searchModels falls back to the conversation model for providers without an entry', async () => {
+  await withWebSearchConfig({ searchModels: { anthropic: 'claude-sonnet-test' } }, async () => {
+    const onCodex = await resolveWebSearchModel(mockCtx('k', codex, undefined, undefined, { models: all }));
+    assert.equal(onCodex.status, 'ok');
+    assert.equal(onCodex.model.id, 'gpt-big');
+  });
+});
+
+test('searchModels reports a missing model instead of silently using another one', async () => {
+  await withWebSearchConfig({ searchModels: { anthropic: 'claude-does-not-exist' } }, async () => {
+    const result = await resolveWebSearchModel(mockCtx('k', opus, undefined, undefined, { models: all }));
+    assert.equal(result.status, 'configured_model_not_found');
+    assert.equal(result.modelId, 'claude-does-not-exist');
+  });
+});
+
+test('searchModels rejects malformed entries', async () => {
+  await withWebSearchConfig({ searchModels: { anthropic: { thinking: 'low' } } }, async () => {
+    const result = await resolveWebSearchModel(mockCtx('k', opus, undefined, undefined, { models: all }));
+    assert.equal(result.status, 'invalid_config');
+    assert.match(result.error, /searchModels\.anthropic/);
+  });
+});
